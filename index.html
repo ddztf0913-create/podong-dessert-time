@@ -10,9 +10,10 @@ main{width:min(100%,480px);padding:14px 16px}header{display:flex;align-items:cen
 canvas{display:block;width:100%;height:min(70svh,570px)}.overlay{position:absolute;inset:0;display:grid;place-items:start center;padding:24px 18px;pointer-events:none}.overlay[hidden]{display:none}
 .card{text-align:center;background:#fffaf1;padding:16px 22px;border-radius:20px;border:2px solid #673742;box-shadow:0 4px 0 #673742;pointer-events:auto}.card h2{margin:0 0 8px;font-size:22px}.card p{margin:0 0 12px;font-size:14px}
 button{border:2px solid #673742;border-radius:999px;background:#ffda67;padding:8px 25px;color:inherit;font:inherit;font-weight:800;cursor:pointer}button:focus-visible{outline:3px solid #a44b70;outline-offset:3px}footer{text-align:center;margin-top:16px;font-size:13px}
+#sound{padding:5px 10px;font-size:13px;white-space:nowrap}
 </style>
 <main>
-<header><h1>Podong 的甜点时间</h1></header><div class="stats"><div><span>积分</span><strong id="score">0</strong></div><div><span>剩余时间</span><strong id="time">30 秒</strong></div><div><span>下落速度</span><strong id="speed">1.0×</strong></div></div>
+<header><h1>Podong 的甜点时间</h1><button type="button" id="sound" aria-label="游戏声音" aria-pressed="true">声音开</button></header><div class="stats"><div><span>积分</span><strong id="score">0</strong></div><div><span>剩余时间</span><strong id="time">30 秒</strong></div><div><span>下落速度</span><strong id="speed">1.0×</strong></div></div>
 <div class="arena"><canvas id="game" aria-label="Podong 接食物游戏"></canvas><div class="overlay" id="overlay"><div class="card"><h2 id="heading">开饭啦！</h2><p id="message">左右移动托盘叠食物。托盘倾斜过大就结束，接到黑暗料理会清零。</p><button id="start" disabled>开始游戏</button></div></div></div>
 <footer>手机左右拖动 · 电脑移动鼠标或按 ← →</footer>
 </main>
@@ -34,6 +35,92 @@ let width, height, x, target, active = false, items = [], points = 0;
 let elapsed = 0, spawn = 0, previous = 0, feedback = 0, callout = '', combo = 0;
 let piles = [[], [], [], [], []];
 let tilt = 0, velocity = 0, served = 0, previousKind = -2;
+const soundButton = document.querySelector('#sound');
+let audio, musicTimer, musicBus, effectsBus, nextBeat, beat = 0, muted = false;
+const melody = [72, 76, 79, null, 76, 74, 72, 67, 69, 72, 76, null, 79, 76, 74, null,
+  71, 74, 77, null, 81, 77, 74, 71, 72, 76, 79, 84, 79, 76, 74, null];
+const bass = [48, 53, 55, 48];
+
+function tone(bus, note, at, length, volume, shape = 'sine') {
+  const oscillator = audio.createOscillator();
+  const envelope = audio.createGain();
+  oscillator.type = shape;
+  oscillator.frequency.value = 440 * 2 ** ((note - 69) / 12);
+  envelope.gain.setValueAtTime(.0001, at);
+  envelope.gain.exponentialRampToValueAtTime(volume, at + .012);
+  envelope.gain.exponentialRampToValueAtTime(.0001, at + length);
+  oscillator.connect(envelope).connect(bus);
+  oscillator.start(at);
+  oscillator.stop(at + length + .015);
+}
+
+function queueMusic() {
+  if (!active || muted || audio.state !== 'running') return;
+  nextBeat = Math.max(nextBeat, audio.currentTime + .015);
+  while (nextBeat < audio.currentTime + .13) {
+    const note = melody[beat % melody.length];
+    if (note !== null) tone(musicBus, note, nextBeat, .16, .04, 'triangle');
+    if (beat % 4 === 0) tone(musicBus, bass[Math.floor(beat / 8) % bass.length], nextBeat, .31, .045);
+    nextBeat += .235;
+    beat++;
+  }
+}
+
+async function startMusic() {
+  if (muted) return;
+  try {
+    if (!audio) {
+      const AudioEngine = window.AudioContext || window.webkitAudioContext;
+      if (!AudioEngine) return;
+      audio = new AudioEngine();
+      musicBus = audio.createGain();
+      effectsBus = audio.createGain();
+      musicBus.connect(audio.destination);
+      effectsBus.connect(audio.destination);
+    }
+    await audio.resume();
+    if (!active || muted || musicTimer !== undefined) return;
+    musicBus.gain.setTargetAtTime(1, audio.currentTime, .015);
+    effectsBus.gain.setTargetAtTime(1, audio.currentTime, .015);
+    nextBeat = audio.currentTime + .025;
+    queueMusic();
+    musicTimer = setInterval(queueMusic, 45);
+  } catch {
+    // The game remains playable if the browser cannot start audio.
+  }
+}
+
+function stopMusic() {
+  clearInterval(musicTimer);
+  musicTimer = undefined;
+  if (musicBus) musicBus.gain.setTargetAtTime(0, audio.currentTime, .025);
+}
+
+function catchSound(isDark) {
+  if (muted || !audio || audio.state !== 'running') return;
+  const at = audio.currentTime + .01;
+  if (isDark) {
+    tone(effectsBus, 52, at, .17, .14, 'triangle');
+    tone(effectsBus, 44, at + .075, .22, .13, 'triangle');
+    tone(effectsBus, 32, at + .15, .28, .14);
+  } else {
+    tone(effectsBus, 84, at, .11, .11);
+    tone(effectsBus, 91, at + .055, .16, .105, 'triangle');
+  }
+}
+
+soundButton.addEventListener('click', () => {
+  muted = !muted;
+  soundButton.textContent = muted ? '声音关' : '声音开';
+  soundButton.setAttribute('aria-pressed', String(!muted));
+  if (muted) {
+    stopMusic();
+    if (effectsBus) effectsBus.gain.setTargetAtTime(0, audio.currentTime, .015);
+  } else if (active) {
+    void startMusic();
+  }
+});
+
 let sprite;
 const source = new Image();
 source.onload = () => {
@@ -104,8 +191,11 @@ start.addEventListener('click', () => {
   updateStats();
   overlay.hidden = true;
   active = true;
+  beat = 0;
+  void startMusic();
 });
 function finish(reason) {
+  stopMusic();
   active = false;
   items = [];
   document.querySelector('#heading').textContent = reason;
@@ -127,6 +217,7 @@ function spawnFood() {
   items.push({x: 24 + Math.random() * (width - 48), y: -30, kind});
 }
 function catchFood(item, slot) {
+  catchSound(item.kind === dark);
   if (item.kind === dark) {
     points = combo = 0;
     callout = '黑暗料理 · 积分清零';
